@@ -64,6 +64,24 @@ namespace MedalMover.Tests
                 Check(MedalLibrary.Classify(Meta("clipType", 0x77, "session"), "a-trim-1.mp4") == RecordingKind.Clip, "Schnitt ist Clip");
                 Check(MedalLibrary.Classify(Meta("anderes", 0x77, "session"), "a.mp4") == RecordingKind.Unknown, "Unbekannt");
                 Check(MedalLibrary.Classify(null, "a.mp4") == RecordingKind.Unknown, "Unbekannt ohne Daten");
+                Check(MedalLibrary.Classify(Meta("clipType", 0x7A, "session"), "a.mp4") == RecordingKind.Session, "Session, andere Textart");
+            });
+
+            Run("AutoDeleteLimit erkennt Medals eigenes Loeschen", d =>
+            {
+                byte[] on = { 1 }, off = { 2 }, gb800 = { 0x33, 0x38, 0x30, 0x30 }, none = { 0 };
+                var s = new Dictionary<string, byte[]>();
+                Check(MedalLibrary.AutoDeleteLimit(s) == null, "ohne Eintraege aus");
+                s["StorageLimitGB"] = gb800;
+                Check(MedalLibrary.AutoDeleteLimit(s) == null, "nur Limit loescht nicht");
+                s["AutoRunFreeUpSpaceWhenOverStorageLimit"] = on;
+                Check(MedalLibrary.AutoDeleteLimit(s) == "800", "an bei 800");
+                s["AutoRunFreeUpSpaceWhenOverStorageLimit"] = off;
+                Check(MedalLibrary.AutoDeleteLimit(s) == null, "aus");
+                s["AutoCleanupLimitGB"] = none;
+                Check(MedalLibrary.AutoDeleteLimit(s) == null, "neues Limit leer");
+                s["AutoCleanupLimitGB"] = gb800;
+                Check(MedalLibrary.AutoDeleteLimit(s) == "800", "neues Limit");
             });
 
             Run("Scan findet Videos und laesst Hilfsordner aus", d =>

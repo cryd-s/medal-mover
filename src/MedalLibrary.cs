@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace MedalMover
 {
@@ -34,16 +35,36 @@ namespace MedalMover
         }
 
         /// <summary>
-        /// Medal speichert Metadaten binär: Schlüsselname, dann ein Byte mit Länge (obere 4 Bit) und Typ 7 (Text), dann der Text.
+        /// Medal speichert Metadaten als SQLite-JSONB: Schlüsselname, dann ein Byte mit Länge (obere 4 Bit) und Typ (7 bis 10 = Text), dann der Text.
         /// </summary>
         public static RecordingKind Classify(byte[] metadata, string path)
         {
             if (Path.GetFileName(path).IndexOf("-trim-", StringComparison.OrdinalIgnoreCase) >= 0) return RecordingKind.Clip;
             if (metadata == null) return RecordingKind.Unknown;
             string text = Encoding.GetEncoding(28591).GetString(metadata);
-            if (text.Contains("clipType\u0077session")) return RecordingKind.Session;
-            if (text.Contains("clipType\u0047clip")) return RecordingKind.Clip;
+            if (Regex.IsMatch(text, @"clipType[\x77-\x7a]session")) return RecordingKind.Session;
+            if (Regex.IsMatch(text, @"clipType[\x47-\x4a]clip")) return RecordingKind.Clip;
             return RecordingKind.Unknown;
+        }
+
+        /// <summary>Grenze in GB, ab der Medal laut zuletzt gelesener Datenbank selbst Aufnahmen löscht. Sonst null.</summary>
+        public static volatile string AutoDeleteGB;
+
+        /// <summary>Wertet Medals Einstellungen aus (ebenfalls JSONB: 1 = wahr, Typ 3 und 5 = Zahl als Text).</summary>
+        public static string AutoDeleteLimit(IDictionary<string, byte[]> settings)
+        {
+            byte[] on;
+            return Number(settings, "AutoCleanupLimitGB")
+                ?? (settings.TryGetValue("AutoRunFreeUpSpaceWhenOverStorageLimit", out on) && on.Length == 1 && on[0] == 1
+                    ? Number(settings, "StorageLimitGB") : null);
+        }
+
+        static string Number(IDictionary<string, byte[]> settings, string key)
+        {
+            byte[] v;
+            if (!settings.TryGetValue(key, out v) || v.Length < 2 || ((v[0] & 15) != 3 && (v[0] & 15) != 5)) return null;
+            string text = Encoding.ASCII.GetString(v, 1, v.Length - 1);
+            return text == "0" ? null : text;
         }
 
         public static Recording Describe(string root, string path, RecordingKind kind)
@@ -117,6 +138,7 @@ namespace MedalMover
         public static Dictionary<string, RecordingKind> ReadKinds()
         {
             Dictionary<string, RecordingKind> result = null;
+            string autoDelete = null;
             if (!Directory.Exists(DatabaseDir)) return null;
             var files = Directory.GetFiles(DatabaseDir, "medal-*.db").Where(f => f.EndsWith(".db", StringComparison.OrdinalIgnoreCase));
             foreach (string file in files.OrderBy(f => File.GetLastWriteTimeUtc(f)))
@@ -124,13 +146,16 @@ namespace MedalMover
                 try
                 {
                     var one = new Dictionary<string, RecordingKind>(StringComparer.OrdinalIgnoreCase);
-                    ReadDatabase(file, one);
+                    var settings = new Dictionary<string, byte[]>();
+                    ReadDatabase(file, one, settings);
+                    autoDelete = AutoDeleteLimit(settings) ?? autoDelete;
                     if (result == null) result = new Dictionary<string, RecordingKind>(StringComparer.OrdinalIgnoreCase);
                     foreach (var pair in one) result[pair.Key] = pair.Value;
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+            if (result != null) AutoDeleteGB = autoDelete;
             return result;
         }
 
@@ -146,7 +171,7 @@ namespace MedalMover
         }
 
         // Gelesen wird eine Kopie, damit Medals laufende Datenbank nie gesperrt wird.
-        static void ReadDatabase(string file, Dictionary<string, RecordingKind> result)
+        static void ReadDatabase(string file, Dictionary<string, RecordingKind> kinds, Dictionary<string, byte[]> settings)
         {
             string dir = Path.Combine(Path.GetTempPath(), "MedalMover-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
@@ -156,26 +181,14 @@ namespace MedalMover
                 CopyShared(file, copy);
                 if (File.Exists(file + "-wal")) CopyShared(file + "-wal", copy + "-wal");
 
-                IntPtr db, stmt;
+                IntPtr db;
                 int rc = sqlite3_open_v2(Utf8(copy), out db, 2, IntPtr.Zero);
                 try
                 {
                     if (rc != 0) throw new IOException("Medal-Datenbank nicht lesbar (" + rc + ")");
-                    rc = sqlite3_prepare_v2(db, Utf8("select video_path, metadata from contents where video_path is not null"), -1, out stmt, IntPtr.Zero);
-                    if (rc != 0) throw new IOException("Medal-Datenbank hat ein unbekanntes Format (" + rc + ")");
-                    try
-                    {
-                        while ((rc = sqlite3_step(stmt)) == 100)
-                        {
-                            string path = Marshal.PtrToStringUni(sqlite3_column_text16(stmt, 0));
-                            IntPtr blob = sqlite3_column_blob(stmt, 1);
-                            byte[] data = new byte[sqlite3_column_bytes(stmt, 1)];
-                            if (data.Length > 0) Marshal.Copy(blob, data, 0, data.Length);
-                            if (!string.IsNullOrEmpty(path)) result[path] = Classify(data, path);
-                        }
-                        if (rc != 101) throw new IOException("Medal-Datenbank nicht lesbar (" + rc + ")");
-                    }
-                    finally { sqlite3_finalize(stmt); }
+                    Query(db, "select video_path, metadata from contents where video_path <> ''", (path, data) => kinds[path] = Classify(data, path));
+                    Query(db, "select key, value from key_values where key in ('StorageLimitGB', 'AutoRunFreeUpSpaceWhenOverStorageLimit', 'AutoCleanupLimitGB')",
+                        (key, data) => settings[key] = data);
                 }
                 finally { sqlite3_close(db); }
             }
@@ -183,6 +196,26 @@ namespace MedalMover
             {
                 try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
+        }
+
+        static void Query(IntPtr db, string sql, Action<string, byte[]> row)
+        {
+            IntPtr stmt;
+            int rc = sqlite3_prepare_v2(db, Utf8(sql), -1, out stmt, IntPtr.Zero);
+            if (rc != 0) throw new IOException("Medal-Datenbank hat ein unbekanntes Format (" + rc + ")");
+            try
+            {
+                while ((rc = sqlite3_step(stmt)) == 100)
+                {
+                    string first = Marshal.PtrToStringUni(sqlite3_column_text16(stmt, 0));
+                    IntPtr blob = sqlite3_column_blob(stmt, 1);
+                    byte[] data = new byte[sqlite3_column_bytes(stmt, 1)];
+                    if (data.Length > 0) Marshal.Copy(blob, data, 0, data.Length);
+                    row(first, data);
+                }
+                if (rc != 101) throw new IOException("Medal-Datenbank nicht lesbar (" + rc + ")");
+            }
+            finally { sqlite3_finalize(stmt); }
         }
 
         static void CopyShared(string from, string to)

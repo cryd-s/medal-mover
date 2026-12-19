@@ -229,6 +229,10 @@ namespace MedalMover
             string warning = _engine.LinksAllowed ? _engine.Warning : null;
             Get<TextBlock>("WarnText").Text = warning ?? "";
             Get<Border>("WarnBanner").Visibility = warning == null ? Visibility.Collapsed : Visibility.Visible;
+            string limit = MedalLibrary.AutoDeleteGB;
+            Get<Border>("MedalBanner").Visibility = limit == null ? Visibility.Collapsed : Visibility.Visible;
+            if (limit != null) Get<TextBlock>("MedalText").Text = "Medal löscht selbst alte Aufnahmen, sobald die Bibliothek größer als " + limit
+                + " GB ist. Ausgelagerte zählt es dabei mit. Damit nichts aus Medal verschwindet, schalte dort in den Einstellungen unter „PC Storage“ das automatische Löschen aus.";
         }
 
         void ShowRecordings(Config c)
@@ -241,7 +245,7 @@ namespace MedalMover
             var rows = _shown.OrderByDescending(r => r.DateUtc).Select(r => new RecordingRow
             {
                 Rec = r,
-                Name = r.RelativePath,
+                Name = ShortName(r.FullPath),
                 Kind = r.Kind == RecordingKind.Session ? "Session" : r.Kind == RecordingKind.Clip ? "Clip" : "Unbekannt",
                 Size = r.Size,
                 SizeText = FormatSize(r.Size),
@@ -259,6 +263,13 @@ namespace MedalMover
             Get<RadioButton>("SessionsRadio").Content = "Nur ganze Sessions (" + FormatSize(local.Where(r => r.Kind == RecordingKind.Session).Sum(r => r.Size)) + " auf diesem Laufwerk)";
             Get<RadioButton>("AllRadio").Content = "Alle Aufnahmen (" + FormatSize(local.Sum(r => r.Size)) + " auf diesem Laufwerk)";
             ShowSelection();
+        }
+
+        // Bei Medal beginnt jeder Name mit "MedalTV", das Unterscheidbare steht hinten.
+        static string ShortName(string path)
+        {
+            string name = Path.GetFileNameWithoutExtension(path);
+            return name.StartsWith("MedalTV") ? name.Substring(7) : name;
         }
 
         List<Recording> Selected()

@@ -106,7 +106,7 @@
 
   <Grid Margin="22,18,22,16">
     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
     <StackPanel Margin="0,0,0,16">
@@ -139,7 +139,11 @@
       <TextBlock x:Name="WarnText" TextWrapping="Wrap"/>
     </Border>
 
-    <TabControl x:Name="Tabs" Grid.Row="3" Background="Transparent" BorderThickness="0" Padding="0,14,0,0">
+    <Border x:Name="MedalBanner" Grid.Row="3" Background="#3A2F12" CornerRadius="8" Padding="16,12" Margin="0,0,0,12" Visibility="Collapsed">
+      <TextBlock x:Name="MedalText" TextWrapping="Wrap"/>
+    </Border>
+
+    <TabControl x:Name="Tabs" Grid.Row="4" Background="Transparent" BorderThickness="0" Padding="0,14,0,0">
       <TabItem Header="Einstellungen">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="0,0,6,0">
@@ -223,11 +227,15 @@
                     Background="{StaticResource Panel}" RowBackground="{StaticResource Panel}" AlternatingRowBackground="#24262B"
                     Foreground="#E9E9EC" BorderThickness="0" CanUserResizeRows="False" SelectionMode="Extended">
             <DataGrid.Columns>
-              <DataGridTextColumn Header="Aufnahme" Binding="{Binding Name}" Width="*"/>
-              <DataGridTextColumn Header="Art" Binding="{Binding Kind}" Width="100"/>
+              <DataGridTextColumn Header="Aufnahme" Binding="{Binding Name}" Width="*">
+                <DataGridTextColumn.ElementStyle>
+                  <Style TargetType="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Rec.FullPath}"/></Style>
+                </DataGridTextColumn.ElementStyle>
+              </DataGridTextColumn>
+              <DataGridTextColumn Header="Art" Binding="{Binding Kind}" Width="90"/>
               <DataGridTextColumn Header="Größe" Binding="{Binding SizeText}" SortMemberPath="Size" Width="90"/>
               <DataGridTextColumn Header="Datum" Binding="{Binding DateText}" SortMemberPath="Date" Width="130"/>
-              <DataGridTextColumn Header="Liegt" Binding="{Binding Place}" Width="180"/>
+              <DataGridTextColumn Header="Liegt" Binding="{Binding Place}" Width="140"/>
             </DataGrid.Columns>
           </DataGrid>
         </DockPanel>
