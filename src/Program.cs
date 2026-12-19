@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
@@ -50,6 +52,11 @@ namespace MedalMover
 
         static void Run(bool startHidden, EventWaitHandle show)
         {
+            // Fenster entsteht vor app.Run(), await braucht den Kontext aber schon dort.
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            // Über die Grafikkarte blieb WPF hier beim ersten Anzeigen hängen. Ohne sie stört das Programm auch kein Spiel.
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+
             string dataDir = Environment.GetEnvironmentVariable("MEDALMOVER_DATA")
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MedalMover");
             var config = Config.Load(Path.Combine(dataDir, "config.xml"));
