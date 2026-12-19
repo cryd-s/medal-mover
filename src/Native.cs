@@ -1,8 +1,10 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace MedalMover
 {
@@ -26,8 +28,21 @@ namespace MedalMover
         static extern bool DeviceIoControl(IntPtr h, uint code, IntPtr inBuf, int inSize, byte[] outBuf, int outSize, out int returned, IntPtr overlapped);
         [DllImport("kernel32")]
         static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(IntPtr h, [Out] uint[] info);
         [DllImport("mpr", CharSet = CharSet.Unicode)]
         static extern int WNetGetConnectionW(string local, StringBuilder remote, ref int length);
+
+        [DllImport("dwmapi")]
+        static extern int DwmSetWindowAttribute(IntPtr h, int attribute, ref int value, int size);
+
+        /// <summary>Titelleiste passend zum Fenster. Ältere Windows-Versionen ignorieren das.</summary>
+        public static void BlackTitleBar(IntPtr window)
+        {
+            int on = 1, black = 0;
+            DwmSetWindowAttribute(window, 20, ref on, 4);
+            DwmSetWindowAttribute(window, 35, ref black, 4);
+        }
 
         static IOException LastError(string what)
         {
@@ -46,6 +61,49 @@ namespace MedalMover
         {
             if (!MoveFileExW(from, to, MoveReplace | MoveWriteThrough))
                 throw LastError("Datei konnte nicht ersetzt werden");
+        }
+
+        /// <summary>Wiederholt, solange die Datei nur kurz gesperrt ist, etwa durch Virenscanner oder Suchindex.</summary>
+        public static void Patiently(TimeSpan patience, Action action)
+        {
+            var waited = Stopwatch.StartNew();
+            while (true)
+            {
+                try { action(); return; }
+                catch (IOException ex)
+                {
+                    int code = ex.HResult & 0xFFFF; // Zugriff verweigert, Freigabe- oder Sperrkonflikt
+                    if ((code != 5 && code != 32 && code != 33) || waited.Elapsed > patience) throw;
+                }
+                Thread.Sleep(100);
+            }
+        }
+
+        /// <summary>Benennt um, ohne je etwas zu überschreiben, und wartet, bis das auf der Platte steht.</summary>
+        public static void MoveNew(string from, string to)
+        {
+            if (!MoveFileExW(from, to, MoveWriteThrough))
+                throw LastError("Datei konnte nicht umbenannt werden");
+        }
+
+        /// <summary>Liegen beide Ordner auf demselben Datenträger? Erkennt auch Umwege über Freigaben, subst und Junctions.</summary>
+        public static bool SameVolume(string a, string b)
+        {
+            if (string.Equals(Path.GetPathRoot(ToUnc(a)).TrimEnd('\\'), Path.GetPathRoot(ToUnc(b)).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return true;
+            uint serial = VolumeSerial(a);
+            return serial != 0 && serial == VolumeSerial(b);
+        }
+
+        static uint VolumeSerial(string dir)
+        {
+            IntPtr h = CreateFileW(dir, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return 0;
+            try
+            {
+                var info = new uint[13]; // BY_HANDLE_FILE_INFORMATION, Feld 7 ist die Seriennummer des Datenträgers
+                return GetFileInformationByHandle(h, info) ? info[7] : 0;
+            }
+            finally { CloseHandle(h); }
         }
 
         /// <summary>Ziel eines symbolischen Links, auch wenn das Ziel gerade nicht erreichbar ist. Sonst null.</summary>

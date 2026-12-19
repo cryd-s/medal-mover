@@ -9,7 +9,7 @@ namespace MedalMover
 {
     public class FileBusyException : IOException
     {
-        public FileBusyException(string path) : base("Datei ist in Benutzung: " + Path.GetFileName(path)) { }
+        public FileBusyException(string path) : base("Datei ist in Benutzung: " + Path.GetFileName(path), unchecked((int)0x80070020)) { }
     }
 
     public class TargetChoice
@@ -29,6 +29,9 @@ namespace MedalMover
         public const string BackSuffix = ".medalmover-back";
         public const long Reserve = 5L * 1024 * 1024 * 1024;
         const int BufferSize = 4 * 1024 * 1024;
+        // Virenscanner und Suchindex öffnen Dateien für Sekundenbruchteile. Nach dem Kopieren lohnt sich längeres
+        // Warten, sonst wäre die fertige Kopie umsonst.
+        static readonly TimeSpan BeforeCopy = TimeSpan.FromSeconds(1), AfterCopy = TimeSpan.FromSeconds(15);
 
         public Action<string, string> CreateLink = Native.CreateLink;
         public Func<string, long> FreeBytes = dir =>
@@ -59,7 +62,7 @@ namespace MedalMover
         {
             string source = rec.FullPath;
             if (Native.ReadLink(source) != null) throw new IOException("Aufnahme ist bereits ausgelagert.");
-            EnsureIdle(source);
+            EnsureIdle(source, BeforeCopy);
             string wanted = Path.Combine(Native.ToUnc(targetRoot), rec.RelativePath);
             string dest = null;
             bool created = false;
@@ -96,19 +99,26 @@ namespace MedalMover
 
                 if (Native.ReadLink(link) != null) File.Delete(link);
                 CreateLink(link, dest);
-                if (!LinkDelivers(link, length)) throw new IOException("Link liefert nicht die erwartete Datei.");
-                var now = new FileInfo(source);
-                if (now.Length != length || now.LastWriteTimeUtc != written) throw new FileBusyException(source);
-                ct.ThrowIfCancellationRequested();
-                EnsureIdle(source);
-                Native.ReplaceFile(link, source);
+                // Das Original bleibt dabei gesperrt: Führt der Link auf Umwegen zum Original selbst, scheitert der Zugriff.
+                // Sonst würde es gleich durch einen Link auf sich selbst ersetzt und wäre verloren.
+                using (OpenExclusive(source, AfterCopy))
+                    if (!LinkDelivers(link, length)) throw new IOException("Der Link führt nicht zu einer eigenständigen Kopie am Ziel.");
+                Native.Patiently(AfterCopy, () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    OpenExclusive(source).Dispose();
+                    var now = new FileInfo(source);
+                    if (now.Length != length || now.LastWriteTimeUtc != written) throw new IOException("Aufnahme wurde währenddessen verändert.");
+                    Native.ReplaceFile(link, source);
+                });
                 created = false;
                 return dest;
             }
             finally
             {
                 if (Native.ReadLink(link) != null) TryDelete(link);
-                if (created) TryDelete(dest);
+                // Nur wenn das Original sicher noch da ist, sonst wäre die Kopie die letzte.
+                if (created && File.Exists(source) && Native.ReadLink(source) == null) TryDelete(dest);
             }
         }
 
@@ -118,7 +128,7 @@ namespace MedalMover
             string target = Native.ReadLink(rec.FullPath);
             if (target == null) throw new IOException("Aufnahme ist nicht ausgelagert.");
             if (!File.Exists(target)) throw new IOException("Ausgelagerte Datei ist nicht erreichbar: " + target);
-            EnsureIdle(target);
+            EnsureIdle(target, BeforeCopy);
             string temp = rec.FullPath + BackSuffix;
             if (File.Exists(temp)) File.Delete(temp);
             using (var src = OpenRead(target))
@@ -127,7 +137,7 @@ namespace MedalMover
                     throw new IOException("Auf dem Medal-Laufwerk ist nicht genug Platz.");
                 CopyVerified(src, temp, File.GetCreationTimeUtc(target), File.GetLastWriteTimeUtc(target), ct);
             }
-            try { Native.ReplaceFile(temp, rec.FullPath); }
+            try { Native.Patiently(AfterCopy, () => Native.ReplaceFile(temp, rec.FullPath)); }
             catch { TryDelete(temp); throw; }
             return TryDelete(target);
         }
@@ -155,7 +165,7 @@ namespace MedalMover
                 }
                 catch (IOException) { } // manche Freigaben erlauben das nicht
                 catch (UnauthorizedAccessException) { }
-                File.Move(part, path);
+                Native.MoveNew(part, path);
                 done = true;
             }
             finally { if (!done) TryDelete(part); }
@@ -197,9 +207,18 @@ namespace MedalMover
         }
 
         // Wer die Datei auch nur zum Lesen offen hat (Aufnahme, Wiedergabe), verhindert den exklusiven Zugriff.
-        static void EnsureIdle(string path)
+        static void EnsureIdle(string path, TimeSpan patience) { OpenExclusive(path, patience).Dispose(); }
+
+        static FileStream OpenExclusive(string path, TimeSpan patience)
         {
-            try { using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) { } }
+            FileStream stream = null;
+            Native.Patiently(patience, () => stream = OpenExclusive(path));
+            return stream;
+        }
+
+        static FileStream OpenExclusive(string path)
+        {
+            try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None); }
             catch (IOException ex)
             {
                 int code = ex.HResult & 0xFFFF;

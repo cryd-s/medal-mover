@@ -39,7 +39,8 @@ namespace MedalMover
         /// </summary>
         public static RecordingKind Classify(byte[] metadata, string path)
         {
-            if (Path.GetFileName(path).IndexOf("-trim-", StringComparison.OrdinalIgnoreCase) >= 0) return RecordingKind.Clip;
+            // Ohne Path-Methoden: Pfade aus der Datenbank können ungültige Zeichen enthalten.
+            if (path.IndexOf("-trim-", path.LastIndexOf('\\') + 1, StringComparison.OrdinalIgnoreCase) >= 0) return RecordingKind.Clip;
             if (metadata == null) return RecordingKind.Unknown;
             string text = Encoding.GetEncoding(28591).GetString(metadata);
             if (Regex.IsMatch(text, @"clipType[\x77-\x7a]session")) return RecordingKind.Session;

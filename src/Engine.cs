@@ -31,6 +31,8 @@ namespace MedalMover
         DateTime _pausedUntil = DateTime.MinValue;
         string _lastWarning;
         volatile string _current = "";
+        // Aufnahmen, die an allen Zielen scheiterten. Sie kommen bis zum Neustart zuletzt dran.
+        readonly HashSet<string> _failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public readonly Mover Mover = new Mover();
         public Func<double> UsedPercent;
@@ -166,7 +168,7 @@ namespace MedalMover
         }
 
         /// <summary>Lagert die ältesten Aufnahmen aus, bis die Untergrenze erreicht ist.</summary>
-        public OffloadResult RunOffload(CancellationToken ct)
+        public OffloadResult RunOffload(CancellationToken ct, bool automatic = false)
         {
             var result = new OffloadResult();
             var config = _config;
@@ -179,34 +181,60 @@ namespace MedalMover
                 result.Warning = "Die Medal-Datenbank ist nicht lesbar, ganze Sessions lassen sich nicht erkennen.";
                 return result;
             }
+            foreach (string target in config.Targets.Where(Directory.Exists)) CleanUp(target, Mover.PartSuffix);
             string problem = null;
             int failures = 0;
-            foreach (var rec in Candidates(MedalLibrary.Scan(config.MedalRoot, kinds), config, DateTime.UtcNow))
+            var badTargets = new HashSet<string>();
+            var queue = Candidates(MedalLibrary.Scan(config.MedalRoot, kinds), config, DateTime.UtcNow)
+                .OrderBy(r => _failed.Contains(r.FullPath)).ToList();
+            foreach (var rec in queue)
             {
                 ct.ThrowIfCancellationRequested();
-                var choice = Mover.PickTarget(config.Targets, rec.Size);
-                if (choice.Path == null)
+                config = _config; // Änderungen gelten ab der nächsten Aufnahme, ein Lauf kann Stunden dauern
+                if (automatic && !config.Enabled) return result;
+                if (!Candidates(new[] { rec }, config, DateTime.UtcNow).Any()) continue;
+
+                var tried = new List<string>();
+                bool moved = false, skip = false;
+                string error = null;
+                while (!moved && !skip)
                 {
-                    problem = NoTarget(choice);
-                    if (!choice.AnyReachable) break;
-                    continue; // eine kleinere Aufnahme passt vielleicht noch
+                    var choice = Mover.PickTarget(config.Targets.Where(t => !badTargets.Contains(t) && !tried.Contains(t)), rec.Size);
+                    if (choice.Path == null)
+                    {
+                        if (tried.Count == 0) problem = NoTarget(choice);
+                        break;
+                    }
+                    try
+                    {
+                        OffloadOne(rec, choice.Path, ct);
+                        moved = true;
+                    }
+                    catch (FileBusyException ex) { Log("Übersprungen. " + ex.Message); skip = true; }
+                    catch (Exception ex)
+                    {
+                        if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                        if (!File.Exists(rec.FullPath)) { skip = true; break; } // inzwischen in Medal gelöscht
+                        tried.Add(choice.Path);
+                        error = Path.GetFileName(rec.FullPath) + ": " + ex.Message;
+                        Log("Fehler bei " + choice.Path + ". " + error);
+                    }
                 }
-                try
+                if (moved)
                 {
-                    OffloadOne(rec, choice.Path, ct);
                     result.Moved++;
                     failures = 0;
+                    _failed.Remove(rec.FullPath);
+                    // Dieselbe Aufnahme ging woanders, also liegt es am Ziel.
+                    badTargets.UnionWith(tried);
+                    if (UsedPercent() <= config.LowerPercent) return result;
                 }
-                catch (FileBusyException ex) { Log("Übersprungen. " + ex.Message); }
-                catch (Exception ex)
+                else if (error != null && !skip)
                 {
-                    if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
-                    if (!File.Exists(rec.FullPath)) continue; // inzwischen in Medal gelöscht
-                    problem = Path.GetFileName(rec.FullPath) + ": " + ex.Message;
-                    Log("Fehler. " + problem);
+                    problem = error;
+                    _failed.Add(rec.FullPath);
                     if (++failures == 2) break;
                 }
-                if (UsedPercent() <= config.LowerPercent) return result;
             }
             result.Warning = problem ?? string.Format("Es gibt nichts mehr zu verschieben, das Laufwerk ist aber noch zu {0:0} % voll.", UsedPercent());
             return result;
@@ -245,7 +273,7 @@ namespace MedalMover
                 }
                 try
                 {
-                    if (first) { first = false; CleanUp(); Rescan(); }
+                    if (first) { first = false; CleanUp(_config.MedalRoot, Mover.LinkSuffix, Mover.PartSuffix, Mover.BackSuffix); Rescan(); }
                     if (job != null) { Busy = true; Activity = "Bereite vor"; job(ct); Rescan(); }
                     else AutoCheck(ct);
                 }
@@ -266,7 +294,7 @@ namespace MedalMover
             if (used < c.UpperPercent) { Warning = null; _lastWarning = null; return; }
             Busy = true;
             Activity = "Bereite vor";
-            var result = RunOffload(ct);
+            var result = RunOffload(ct, true);
             Report(result, false);
             if (result.Warning != null) Postpone();
             if (result.Moved > 0) Rescan();
@@ -314,18 +342,24 @@ namespace MedalMover
 
         void TryRescan()
         {
-            try { Rescan(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            // Ein Fehler hier darf den Überwachungs-Thread nicht beenden.
+            try { Rescan(); } catch (Exception ex) { Log("Einlesen fehlgeschlagen. " + ex.Message); }
         }
 
-        // Reste eines Absturzes im Medal-Ordner. Die Endungen vergibt nur dieses Programm.
-        void CleanUp()
+        // Reste eines Absturzes. Die Endungen vergibt nur dieses Programm.
+        // Kopiert gerade ein anderer PC auf dasselbe Ziel, ist dessen Datei gesperrt und bleibt liegen.
+        static void CleanUp(string root, params string[] suffixes)
         {
-            string root = _config.MedalRoot;
-            if (root == "" || !Directory.Exists(root)) return;
+            if (root == "") return;
             foreach (string dir in new[] { "Clips", "Edits" }.Select(n => Path.Combine(root, n)).Where(Directory.Exists))
-                foreach (string suffix in new[] { Mover.LinkSuffix, Mover.PartSuffix, Mover.BackSuffix })
-                    foreach (string f in Directory.GetFiles(dir, "*" + suffix, SearchOption.AllDirectories))
-                        File.Delete(f);
+                foreach (string suffix in suffixes)
+                    try
+                    {
+                        foreach (string f in Directory.GetFiles(dir, "*" + suffix, SearchOption.AllDirectories))
+                            try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
         }
 
         public string[] LogLines { get { lock (_log) return _log.ToArray(); } }

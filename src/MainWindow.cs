@@ -4,10 +4,13 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Markup;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -56,7 +59,12 @@ namespace MedalMover
             using (var s = typeof(MainWindow).Assembly.GetManifestResourceStream("MainWindow.xaml"))
                 Window = (Window)XamlReader.Load(s);
             using (var s = typeof(MainWindow).Assembly.GetManifestResourceStream("app.ico"))
-                Window.Icon = BitmapFrame.Create(s, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            {
+                var frames = BitmapDecoder.Create(s, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+                Window.Icon = frames.First(f => f.PixelWidth == 32);
+                Get<Image>("Logo").Source = frames.First(f => f.PixelWidth == 48);
+            }
+            Window.SourceInitialized += (o, e) => Native.BlackTitleBar(new WindowInteropHelper(Window).Handle);
 
             Window.Closing += (o, e) => { if (!ReallyClose) { e.Cancel = true; Hide(); } };
             Window.StateChanged += (o, e) => { if (Window.WindowState == WindowState.Minimized) Hide(); };
@@ -203,10 +211,12 @@ namespace MedalMover
             bool ok = Native.GetSpace(c.MedalRoot, out free, out total);
             double used = ok ? 100.0 * (total - free) / total : 0;
             Get<TextBlock>("PercentText").Text = ok ? Math.Round(used) + " %" : "–";
-            Get<TextBlock>("DriveText").Text = ok ? "belegt auf " + Path.GetPathRoot(c.MedalRoot).TrimEnd('\\') : "Medal-Ordner ist nicht erreichbar";
-            Get<TextBlock>("FreeText").Text = ok ? FormatSize(free) + " von " + FormatSize(total) + " frei" : "";
+            Get<TextBlock>("DriveText").Text = ok ? "SPEICHER " + Path.GetPathRoot(c.MedalRoot).TrimEnd('\\') : "SPEICHER";
+            Get<TextBlock>("FreeText").Text = ok ? FormatSize(free) + " von " + FormatSize(total) + " frei" : "Medal-Ordner ist nicht erreichbar";
             double width = Get<Grid>("Bar").ActualWidth;
-            Get<Border>("BarFill").Width = width * used / 100;
+            var fill = Get<Border>("BarFill");
+            fill.Width = width * used / 100;
+            fill.Background = (Brush)Window.FindResource(used >= c.UpperPercent ? "Danger" : used > c.LowerPercent ? "Warning" : "Brand");
             Get<Border>("UpperMark").Margin = new Thickness(width * Get<Slider>("UpperSlider").Value / 100, 0, 0, 0);
             Get<Border>("LowerMark").Margin = new Thickness(width * Get<Slider>("LowerSlider").Value / 100, 0, 0, 0);
         }
@@ -221,7 +231,7 @@ namespace MedalMover
             else text = "Die Automatik ist an und verschiebt ab " + c.UpperPercent + " %.";
             Get<TextBlock>("StatusText").Text = text;
             var bar = Get<ProgressBar>("Progress");
-            bar.Visibility = busy ? Visibility.Visible : Visibility.Hidden;
+            bar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             bar.Value = _engine.PercentDone;
             Get<Button>("CancelButton").Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             Get<Button>("NowButton").IsEnabled = !busy && c.MedalRoot != "";
@@ -251,8 +261,8 @@ namespace MedalMover
                 SizeText = FormatSize(r.Size),
                 Date = r.DateUtc,
                 DateText = r.DateUtc.ToLocalTime().ToString("dd.MM.yyyy HH:mm"),
-                Place = r.IsOffloaded ? (r.Size < 0 ? "ausgelagert, offline" : "ausgelagert")
-                    : c.IsKept(r.RelativePath) ? "lokal, bleibt hier" : "lokal"
+                Place = r.IsOffloaded ? (r.Size < 0 ? "Ziel offline" : "ausgelagert")
+                    : c.IsKept(r.RelativePath) ? "bleibt lokal" : "lokal"
             }).ToList();
             grid.ItemsSource = rows;
             foreach (var s in sort) grid.Items.SortDescriptions.Add(s);
@@ -260,16 +270,18 @@ namespace MedalMover
             foreach (var row in rows.Where(r => selected.Contains(r.Rec.FullPath))) grid.SelectedItems.Add(row);
 
             var local = _shown.Where(r => !r.IsOffloaded).ToList();
-            Get<RadioButton>("SessionsRadio").Content = "Nur ganze Sessions (" + FormatSize(local.Where(r => r.Kind == RecordingKind.Session).Sum(r => r.Size)) + " auf diesem Laufwerk)";
-            Get<RadioButton>("AllRadio").Content = "Alle Aufnahmen (" + FormatSize(local.Sum(r => r.Size)) + " auf diesem Laufwerk)";
+            Get<TextBlock>("SessionsSize").Text = FormatSize(local.Where(r => r.Kind == RecordingKind.Session).Sum(r => r.Size)) + " auf diesem Laufwerk";
+            Get<TextBlock>("AllSize").Text = FormatSize(local.Sum(r => r.Size)) + " auf diesem Laufwerk";
             ShowSelection();
         }
 
-        // Bei Medal beginnt jeder Name mit "MedalTV", das Unterscheidbare steht hinten.
+        // Medal benennt Dateien "MedalTV" + Spiel + Zeitstempel, bei Schnitten folgt "-trim-" + Nummer.
+        // Das Datum steht schon in einer eigenen Spalte, der volle Pfad erscheint beim Darüberfahren.
         static string ShortName(string path)
         {
             string name = Path.GetFileNameWithoutExtension(path);
-            return name.StartsWith("MedalTV") ? name.Substring(7) : name;
+            var m = Regex.Match(name, @"^MedalTV(.+?)\d{14,17}(-trim-\d+)?$");
+            return !m.Success ? name : m.Groups[1].Value + (m.Groups[2].Success ? " (Schnitt)" : "");
         }
 
         List<Recording> Selected()
@@ -318,11 +330,6 @@ namespace MedalMover
                 return d.ShowDialog() == Forms.DialogResult.OK ? d.SelectedPath : null;
         }
 
-        static bool SameVolume(string a, string b)
-        {
-            return string.Equals(Path.GetPathRoot(Native.ToUnc(a)).TrimEnd('\\'), Path.GetPathRoot(Native.ToUnc(b)).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-        }
-
         void ChooseRoot()
         {
             string p = PickFolder("Medal-Ordner wählen (enthält die Ordner Clips und Edits)");
@@ -332,7 +339,7 @@ namespace MedalMover
                 Tell("In diesem Ordner gibt es keinen Unterordner „Clips“. Bitte den Ordner wählen, den Medal in seinen Einstellungen nennt.");
                 return;
             }
-            string clash = _engine.Config.Targets.FirstOrDefault(t => SameVolume(t, p));
+            string clash = _engine.Config.Targets.FirstOrDefault(t => Native.SameVolume(t, p));
             if (clash != null) { Tell("Das Ziel " + clash + " liegt auf demselben Laufwerk. Bitte zuerst entfernen."); return; }
             Try(() => _engine.Update(c => c.MedalRoot = p.TrimEnd('\\')));
             _engine.Refresh();
@@ -354,7 +361,7 @@ namespace MedalMover
                         return "Bitte einen vollständigen Pfad angeben, zum Beispiel E:\\Medal oder \\\\server\\freigabe\\Medal.";
                     full = Native.ToUnc(Path.GetFullPath(path));
                     if (full.Length > 3) full = full.TrimEnd('\\');
-                    if (config.MedalRoot != "" && SameVolume(full, config.MedalRoot)) return "Dieses Ziel liegt auf demselben Laufwerk wie Medal, dadurch würde kein Platz frei.";
+                    if (config.MedalRoot != "" && Native.SameVolume(full, config.MedalRoot)) return "Dieses Ziel liegt auf demselben Laufwerk wie Medal, dadurch würde kein Platz frei.";
                     if (config.Targets.Contains(full, StringComparer.OrdinalIgnoreCase)) return "Dieses Ziel ist schon eingetragen.";
                     if (!Directory.Exists(full)) return "Der Ordner " + full + " ist nicht erreichbar. Bitte prüfen, ob er existiert und das Netzlaufwerk eingeschaltet ist.";
                     string probe = Path.Combine(full, Guid.NewGuid().ToString("N") + Mover.PartSuffix);

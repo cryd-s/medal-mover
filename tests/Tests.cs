@@ -46,6 +46,24 @@ namespace MedalMover.Tests
                 .Concat(Encoding.ASCII.GetBytes(value + "rest")).ToArray();
         }
 
+        static void Junction(string link, string target)
+        {
+            using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, RedirectStandardOutput = true }))
+                p.WaitForExit();
+            Check(Directory.Exists(link), "Junction angelegt");
+        }
+
+        static Engine TwoTargets(string d, int files)
+        {
+            for (int i = 0; i < files; i++) MakeFile(d + @"\m\Clips\" + i + ".mp4", 1000, i, DateTime.UtcNow.AddDays(-10 + i));
+            Directory.CreateDirectory(d + @"\t1");
+            Directory.CreateDirectory(d + @"\t2");
+            var engine = new Engine(new Config { MedalRoot = d + @"\m", SessionsOnly = false, Enabled = true, Targets = { d + @"\t1", d + @"\t2" } }, null);
+            engine.UsedPercent = () => 95;
+            engine.Kinds = () => null;
+            return engine;
+        }
+
         static string[] Litter(string dir)
         {
             return Directory.GetFiles(dir, "*.medalmover-*", SearchOption.AllDirectories);
@@ -279,6 +297,110 @@ namespace MedalMover.Tests
                 var result = engine.RunOffload(CancellationToken.None);
                 Check(result.Moved == 0 && result.Warning != null && result.Warning.Contains("voll"), "Warnung, war " + result.Warning);
                 Check(Native.ReadLink(m + @"\Clips\a.mp4") == null, "Original da");
+            });
+
+            Run("Ziel ist ein anderer Weg zum Medal-Ordner: Original bleibt", d =>
+            {
+                string src = MakeFile(d + @"\m\Clips\a.mp4", 5000, 7);
+                Junction(d + @"\alias", d + @"\m");
+                try { new Mover().Offload(Rec(d + @"\m", src), d + @"\alias", CancellationToken.None); Check(false, "Fehler"); }
+                catch (IOException) { }
+                Check(Native.ReadLink(src) == null && File.ReadAllBytes(src).Length == 5000, "Original lesbar");
+                Check(Litter(d + @"\m").Length == 0, "keine Reste");
+                Directory.Delete(d + @"\alias");
+            });
+
+            Run("Scheitert das erste Ziel, kommt das zweite dran", d =>
+            {
+                var engine = TwoTargets(d, 3);
+                engine.Mover.CreateLink = (link, target) =>
+                {
+                    if (target.StartsWith(d + @"\t1")) throw new IOException("Ziel 1 kaputt");
+                    Native.CreateLink(link, target);
+                };
+                var result = engine.RunOffload(CancellationToken.None);
+                Check(result.Moved == 3, "3 verschoben, waren " + result.Moved);
+                Check(Native.ReadLink(d + @"\m\Clips\0.mp4").StartsWith(d + @"\t2"), "auf Ziel 2");
+            });
+
+            Run("Dauerhaft fehlerhafte Aufnahmen blockieren die anderen nicht", d =>
+            {
+                var engine = TwoTargets(d, 4);
+                engine.Mover.CreateLink = (link, target) =>
+                {
+                    if (link.Contains("0.mp4") || link.Contains("1.mp4")) throw new IOException("defekt");
+                    Native.CreateLink(link, target);
+                };
+                engine.RunOffload(CancellationToken.None);
+                engine.RunOffload(CancellationToken.None);
+                Check(Native.ReadLink(d + @"\m\Clips\2.mp4") != null && Native.ReadLink(d + @"\m\Clips\3.mp4") != null, "2 und 3 ausgelagert");
+                Check(Native.ReadLink(d + @"\m\Clips\0.mp4") == null && new FileInfo(d + @"\m\Clips\0.mp4").Length == 1000, "0 unversehrt");
+            });
+
+            Run("Entferntes Ziel wird mitten im Lauf nicht mehr benutzt", d =>
+            {
+                var engine = TwoTargets(d, 3);
+                engine.Mover.CreateLink = (link, target) => { Native.CreateLink(link, target); engine.Update(c => c.Targets.Remove(d + @"\t1")); };
+                engine.RunOffload(CancellationToken.None);
+                Check(Directory.GetFiles(d + @"\t1", "*", SearchOption.AllDirectories).Length == 1, "nur eine auf Ziel 1. Protokoll: " + string.Join(" | ", engine.LogLines));
+                Check(Native.ReadLink(d + @"\m\Clips\2.mp4").StartsWith(d + @"\t2"), "danach Ziel 2");
+            });
+
+            Run("Automatik ausschalten beendet den laufenden Durchgang", d =>
+            {
+                var engine = TwoTargets(d, 3);
+                engine.Mover.CreateLink = (link, target) => { Native.CreateLink(link, target); engine.Update(c => c.Enabled = false); };
+                var result = engine.RunOffload(CancellationToken.None, true);
+                Check(result.Moved == 1 && result.Warning == null, "nach einer Schluss, waren " + result.Moved);
+            });
+
+            Run("SameVolume erkennt Umwege", d =>
+            {
+                Directory.CreateDirectory(d + @"\m");
+                Junction(d + @"\alias", d + @"\m");
+                Check(Native.SameVolume(d + @"\alias", @"C:\"), "Junction auf C:");
+                Check(!Native.SameVolume(@"\\192.0.2.1\x", @"C:\"), "fremder Server");
+                Directory.Delete(d + @"\alias");
+            });
+
+            Run("Reste eines abgebrochenen Kopierens am Ziel werden entfernt", d =>
+            {
+                var engine = TwoTargets(d, 1);
+                string rest = MakeFile(d + @"\t1\Clips\alt.mp4.medalmover-part", 10, 1);
+                string other = MakeFile(d + @"\t1\Clips\fremd.mp4", 10, 1);
+                engine.RunOffload(CancellationToken.None);
+                Check(!File.Exists(rest) && File.Exists(other), "nur der Rest ist weg");
+            });
+
+            Run("Ungueltiger Pfad in der Datenbank stuerzt nicht ab", d =>
+            {
+                Check(MedalLibrary.Classify(null, "D:\\a|<b>\"\\x.mp4") == RecordingKind.Unknown, "Unbekannt");
+            });
+
+            Run("Kurzer Zugriff eines Virenscanners verwirft die Kopie nicht", d =>
+            {
+                string src = MakeFile(d + @"\m\Clips\a.mp4", 5000, 7);
+                Directory.CreateDirectory(d + @"\t");
+                var mover = new Mover();
+                mover.CreateLink = (link, target) =>
+                {
+                    Native.CreateLink(link, target);
+                    var scanner = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    ThreadPool.QueueUserWorkItem(o => { Thread.Sleep(1500); scanner.Dispose(); });
+                };
+                mover.Offload(Rec(d + @"\m", src), d + @"\t", CancellationToken.None);
+                Check(Native.ReadLink(src) != null, "ausgelagert");
+            });
+
+            Run("Patiently wiederholt nur bei kurzer Sperre", d =>
+            {
+                int calls = 0;
+                Native.Patiently(TimeSpan.FromSeconds(5), () => { if (++calls < 3) throw new IOException("gesperrt", unchecked((int)0x80070005)); });
+                Check(calls == 3, "dritter Versuch klappt");
+                calls = 0;
+                try { Native.Patiently(TimeSpan.FromSeconds(5), () => { calls++; throw new IOException("voll", unchecked((int)0x80070070)); }); Check(false, "Fehler"); }
+                catch (IOException) { }
+                Check(calls == 1, "andere Fehler sofort");
             });
 
             Run("Config speichern und laden", d =>

@@ -53,7 +53,7 @@ namespace MedalMover
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             using (var s = File.Create(file + ".neu"))
                 new XmlSerializer(typeof(Config)).Serialize(s, this);
-            Native.ReplaceFile(file + ".neu", file);
+            Native.Patiently(TimeSpan.FromSeconds(2), () => Native.ReplaceFile(file + ".neu", file));
         }
     }
 }

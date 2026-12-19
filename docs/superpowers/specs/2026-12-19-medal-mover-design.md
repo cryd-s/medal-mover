@@ -10,6 +10,7 @@ und die Aufnahmen sollen in Medal sichtbar bleiben.
 - Älteste zuerst, laufende Aufnahmen nie.
 - Original erst löschen, wenn die Kopie geprüft ist und der Link steht.
 - "Jetzt verschieben", "Zurückholen", Fortschritt, Protokoll.
+- Aussehen nach dem Vorbild der Medal-App (Farben, Seitenleiste, Schalter), ohne Medals Logo.
 - Symbol neben der Uhr, Autostart, eine einzelne EXE ohne Installation.
 
 ## Nicht-Ziele
