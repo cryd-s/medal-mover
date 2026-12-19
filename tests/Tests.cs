@@ -247,6 +247,48 @@ namespace MedalMover.Tests
                 Check(!mover.PickTarget(new[] { d + @"\fehlt" }, 1).AnyReachable, "nicht erreichbar");
             });
 
+            Run("Ziel: ganzes Laufwerk bekommt einen eigenen Ordner", d =>
+            {
+                string letter = "QRSTUVWXYZ".Select(l => l + ":").First(l => !Directory.Exists(l + "\\"));
+                System.Diagnostics.Process.Start("subst", letter + " \"" + d + "\"").WaitForExit();
+                try
+                {
+                    string full;
+                    string problem = Targets.Prepare(letter + "\\", new Config(), out full);
+                    Check(problem == null && full == letter + @"\Medal" && Directory.Exists(d + @"\Medal"), "Ordner Medal, war " + problem + " / " + full);
+                    var config = new Config { Targets = { full } };
+                    Check(Targets.Prepare(letter, config, out full) == "Dieses Ziel ist schon eingetragen.", "auch ohne Schraegstrich erkannt");
+                    // Eine andere Platte mit demselben Buchstaben hat den Ordner nicht und gilt deshalb als nicht erreichbar.
+                    Directory.Delete(d + @"\Medal");
+                    Check(!new Mover().PickTarget(config.Targets, 1).AnyReachable, "fremde Platte abgelehnt");
+                }
+                finally { System.Diagnostics.Process.Start("subst", letter + " /D").WaitForExit(); }
+            });
+
+            Run("Ziel: FAT32 wird abgelehnt, exFAT und Unbekanntes nicht", d =>
+            {
+                string full;
+                try
+                {
+                    Targets.FileSystem = p => "FAT32";
+                    Check((Targets.Prepare(d, new Config(), out full) ?? "").Contains("FAT32"), "Hinweis auf FAT32");
+                    Targets.FileSystem = p => "exFAT";
+                    Check(Targets.Prepare(d, new Config(), out full) == null, "exFAT geht");
+                    Targets.FileSystem = p => "";
+                    Check(Targets.Prepare(d, new Config(), out full) == null, "unbekannt geht");
+                }
+                finally { Targets.FileSystem = Native.FileSystem; }
+                Check(Native.FileSystem(d) == "NTFS", "echtes Dateisystem, war " + Native.FileSystem(d));
+            });
+
+            Run("Ziel: Medal-Laufwerk, fehlender Ordner und halber Pfad werden abgelehnt", d =>
+            {
+                string full;
+                Check(Targets.Prepare(d, new Config { MedalRoot = d }, out full).Contains("demselben Laufwerk"), "gleiches Laufwerk");
+                Check(Targets.Prepare(d + @"\fehlt", new Config(), out full).Contains("nicht erreichbar"), "fehlt");
+                Check(Targets.Prepare("Medal", new Config(), out full).Contains("vollständigen Pfad"), "halber Pfad");
+            });
+
             Run("ToUnc laesst lokale Pfade und UNC gleich", d =>
             {
                 Check(Native.ToUnc(d) == d, "lokal");

@@ -93,7 +93,7 @@ namespace MedalMover
             _loading = true;
             Get<CheckBox>("AutostartBox").IsChecked = Autostart.IsOn;
             _loading = false;
-            Get<TextBlock>("TargetHint").Text = "Lokaler Ordner oder Netzwerkpfad wie \\\\server\\freigabe\\Medal. Ist das erste Ziel voll, geht es mit dem nächsten weiter. Am Ziel wird nichts gelöscht, 5 GB bleiben dort immer frei.";
+            Get<TextBlock>("TargetHint").Text = "Externe Festplatte, anderer Ordner oder Netzwerkpfad wie \\\\server\\freigabe\\Medal. Ist das erste Ziel voll, geht es mit dem nächsten weiter. Am Ziel wird nichts gelöscht, 5 GB bleiben dort immer frei.";
             _poll.Tick += (o, e) => Refresh();
             _poll.Start();
             Refresh();
@@ -347,35 +347,12 @@ namespace MedalMover
 
         async void AddTarget(string input)
         {
-            string path = input.Trim().Trim('"');
-            if (path == "") return;
+            if (input.Trim() == "") return;
             var button = Get<Button>("AddTarget");
             button.IsEnabled = false;
             var config = _engine.Config;
             string full = null;
-            string problem = await Task.Run(() =>
-            {
-                try
-                {
-                    if (!Path.IsPathRooted(path) || path.Length < 3 || (path[1] != ':' && !path.StartsWith(@"\\")))
-                        return "Bitte einen vollständigen Pfad angeben, zum Beispiel E:\\Medal oder \\\\server\\freigabe\\Medal.";
-                    full = Native.ToUnc(Path.GetFullPath(path));
-                    if (full.Length > 3) full = full.TrimEnd('\\');
-                    if (config.MedalRoot != "" && Native.SameVolume(full, config.MedalRoot)) return "Dieses Ziel liegt auf demselben Laufwerk wie Medal, dadurch würde kein Platz frei.";
-                    if (config.Targets.Contains(full, StringComparer.OrdinalIgnoreCase)) return "Dieses Ziel ist schon eingetragen.";
-                    if (!Directory.Exists(full)) return "Der Ordner " + full + " ist nicht erreichbar. Bitte prüfen, ob er existiert und das Netzlaufwerk eingeschaltet ist.";
-                    string probe = Path.Combine(full, Guid.NewGuid().ToString("N") + Mover.PartSuffix);
-                    File.WriteAllText(probe, "");
-                    File.Delete(probe);
-                    return null;
-                }
-                catch (UnauthorizedAccessException) { return "In diesen Ordner darf nicht geschrieben werden."; }
-                catch (Exception ex)
-                {
-                    if (ex is IOException || ex is ArgumentException || ex is NotSupportedException) return ex.Message;
-                    throw;
-                }
-            });
+            string problem = await Task.Run(() => Targets.Prepare(input, config, out full));
             button.IsEnabled = true;
             if (problem != null) { Tell(problem); return; }
             Get<TextBox>("TargetBox").Text = "";

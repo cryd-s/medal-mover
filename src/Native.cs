@@ -23,6 +23,8 @@ namespace MedalMover
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool GetDiskFreeSpaceExW(string dir, out ulong available, out ulong total, out ulong free);
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetVolumeInformationW(string root, IntPtr name, int nameLength, IntPtr serial, IntPtr maxComponent, IntPtr flags, StringBuilder fileSystem, int fileSystemLength);
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern IntPtr CreateFileW(string name, uint access, FileShare share, IntPtr security, int disposition, uint flags, IntPtr template);
         [DllImport("kernel32", SetLastError = true)]
         static extern bool DeviceIoControl(IntPtr h, uint code, IntPtr inBuf, int inSize, byte[] outBuf, int outSize, out int returned, IntPtr overlapped);
@@ -137,6 +139,14 @@ namespace MedalMover
             available = (long)a;
             total = (long)t;
             return ok && t > 0;
+        }
+
+        /// <summary>Dateisystem des Datenträgers, etwa NTFS, exFAT oder FAT32. Leer, wenn unbekannt.</summary>
+        public static string FileSystem(string dir)
+        {
+            var name = new StringBuilder(64);
+            return GetVolumeInformationW(Path.GetPathRoot(dir).TrimEnd('\\') + "\\", IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, name, name.Capacity)
+                ? name.ToString() : "";
         }
 
         /// <summary>Macht aus einem verbundenen Laufwerk (Z:\x) den Netzwerkpfad, damit Links unabhängig vom Buchstaben sind.</summary>
