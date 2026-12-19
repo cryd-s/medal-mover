@@ -6,12 +6,12 @@ und die Aufnahmen sollen in Medal sichtbar bleiben.
 ## Ziele
 - Auslagern ab X % Belegung, bis wieder Y % erreicht sind (Vorgabe 85 / 70).
 - Auswahl: nur ganze Sessions oder alle Aufnahmen.
-- Mehrere Ziele in Reihenfolge, lokal oder UNC. Sind alle voll: stoppen und warnen.
+- Mehrere Ziele in Reihenfolge, externe Festplatte, lokaler Ordner oder UNC. Sind alle voll: stoppen und warnen.
 - Älteste zuerst, laufende Aufnahmen nie.
 - Original erst löschen, wenn die Kopie geprüft ist und der Link steht.
 - "Jetzt verschieben", "Zurückholen", Fortschritt, Protokoll.
 - Aussehen nach dem Vorbild der Medal-App (Farben, Seitenleiste, Schalter), ohne Medals Logo.
-- Symbol neben der Uhr, Autostart, eine einzelne EXE ohne Installation.
+- Symbol neben der Uhr, Autostart, Installer ohne Adminrechte.
 
 ## Nicht-Ziele
 - Nichts am Ziel löschen. Die Medal-Datenbank wird nur gelesen, nie geschrieben.
